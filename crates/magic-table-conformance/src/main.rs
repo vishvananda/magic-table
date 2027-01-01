@@ -4,21 +4,24 @@
 //! `magic-table/v1` Host engine subprocess (or built-in `MockHost`).
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use magic_table_botkit::client::first_legal_answer;
+use magic_table_catalog::{CardCatalog, parse_decklist};
 use magic_table_conformance::{
     CanonicalSnapshotHydrator, ConformanceReport, Cr4007Config, Cr6012iConfig, HiddenTwinConfig,
     run_cr400_7_gate, run_cr601_2i_gate, run_hidden_twin_gate, run_hydration_fidelity_gate,
 };
 use magic_table_proto::{
-    CombatDamageMode, HostToRunnerMessage, ManaMode, PROTOCOL_MINOR, PROTOCOL_VERSION,
-    RunnerToHostMessage, SeatObservation,
+    CardRef, CombatDamageMode, DeckCardEntry, DeckSpec, HostToRunnerMessage, ManaMode,
+    PROTOCOL_MINOR, PROTOCOL_VERSION, RunnerToHostMessage, SeatObservation,
 };
 use magic_table_runner::{
     HostDriver, InProcessHostDriver, MockHost, RunnerError, SubprocessHostDriver, SubprocessSpec,
-    sample_deck_mechanics_torture, sample_deck_red_aggro,
+    sample_deck_mechanics_torture,
 };
 
 #[derive(Parser)]
@@ -53,6 +56,9 @@ enum Command {
         /// Require Gate 2 to observe `face_down=true` redaction.
         #[arg(long, default_value_t = false)]
         require_facedown: bool,
+        /// Optional decklist file used for Gates 2-4 against external hosts.
+        #[arg(long)]
+        deck: Option<PathBuf>,
         /// Emit full JSON report.
         #[arg(long)]
         json: bool,
@@ -95,9 +101,18 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             require_cancel,
             require_lki,
             require_facedown,
+            deck,
             json,
         } => {
             let spec = host_cmd.as_deref().map(parse_cmd_spec).transpose()?;
+            let external_deck = match deck {
+                Some(path) => {
+                    let catalog = CardCatalog::builtin();
+                    let text = fs::read_to_string(&path)?;
+                    Some(parse_decklist(&text)?.resolve_lenient(&catalog).0)
+                }
+                None => spec.as_ref().map(|_| default_real_constructed_deck()),
+            };
             let make_host = || -> Result<Box<dyn HostDriver>, RunnerError> {
                 match &spec {
                     Some(s) => Ok(Box::new(SubprocessHostDriver::spawn(&s.program, &s.args)?)),
@@ -129,9 +144,8 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             cr4007_cfg.format.clone_from(&format);
             cr4007_cfg.require_lki_observed = require_lki;
             cr4007_cfg.require_facedown_observed = require_facedown;
-            if spec.is_some() {
-                // External engines may not include custom test cards; use classic red/basic deck.
-                cr4007_cfg.decks = vec![sample_deck_red_aggro(), sample_deck_red_aggro()];
+            if let Some(ext) = &external_deck {
+                cr4007_cfg.decks = vec![ext.clone(), ext.clone()];
             }
             let gate2 = run_cr400_7_gate(&cr4007_cfg, cr4007_host.as_mut())?;
 
@@ -139,6 +153,9 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             let mut cr601_cfg = Cr6012iConfig::default();
             cr601_cfg.format.clone_from(&format);
             cr601_cfg.require_cancel_exercised = require_cancel;
+            if let Some(ext) = &external_deck {
+                cr601_cfg.decks = vec![ext.clone(), ext.clone()];
+            }
             let gate3 = run_cr601_2i_gate(&cr601_cfg, cr601_host.as_mut())?;
 
             // Collect live observations from the host for Gate 4 (`R-OBS-1`) fidelity verification.
@@ -146,8 +163,8 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             let snapshots = capture_live_observations(
                 snap_host.as_mut(),
                 &format,
-                if spec.is_some() {
-                    vec![sample_deck_red_aggro(), sample_deck_red_aggro()]
+                if let Some(ext) = &external_deck {
+                    vec![ext.clone(), ext.clone()]
                 } else {
                     vec![
                         sample_deck_mechanics_torture(),
@@ -241,4 +258,48 @@ fn capture_live_observations(
     }
     let _ = host.request(RunnerToHostMessage::CloseGame { game_id });
     Ok(out)
+}
+
+fn default_real_constructed_deck() -> DeckSpec {
+    let catalog = CardCatalog::builtin();
+    let resolve = |name: &str| {
+        catalog
+            .resolve_card_ref(name)
+            .unwrap_or_else(|| CardRef::normal(name, None))
+    };
+    DeckSpec {
+        main: vec![
+            DeckCardEntry {
+                card: resolve("Mountain"),
+                count: 24,
+            },
+            DeckCardEntry {
+                card: resolve("Forest"),
+                count: 16,
+            },
+            DeckCardEntry {
+                card: resolve("Lightning Bolt"),
+                count: 4,
+            },
+            DeckCardEntry {
+                card: resolve("Grizzly Bears"),
+                count: 4,
+            },
+            DeckCardEntry {
+                card: resolve("Giant Growth"),
+                count: 4,
+            },
+            DeckCardEntry {
+                card: resolve("Llanowar Elves"),
+                count: 4,
+            },
+            DeckCardEntry {
+                card: resolve("Boggart Brute"),
+                count: 4,
+            },
+        ],
+        sideboard: Vec::new(),
+        commanders: Vec::new(),
+        companion: None,
+    }
 }

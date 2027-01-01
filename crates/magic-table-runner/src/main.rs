@@ -211,7 +211,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 for path in &decks {
                     let text = fs::read_to_string(path)?;
                     let parsed = parse_decklist(&text)?;
-                    out.push(parsed.resolve(&catalog)?);
+                    out.push(parsed.resolve_lenient(&catalog).0);
                 }
                 out
             };
@@ -297,11 +297,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let deck_pair = if decks.is_empty() {
                 [sample_deck_red_aggro(), sample_deck_blue_red()]
             } else if decks.len() == 1 {
-                let d0 = parse_decklist(&fs::read_to_string(&decks[0])?)?.resolve(&catalog)?;
+                let d0 = parse_decklist(&fs::read_to_string(&decks[0])?)?
+                    .resolve_lenient(&catalog)
+                    .0;
                 [d0.clone(), d0]
             } else {
-                let d0 = parse_decklist(&fs::read_to_string(&decks[0])?)?.resolve(&catalog)?;
-                let d1 = parse_decklist(&fs::read_to_string(&decks[1])?)?.resolve(&catalog)?;
+                let d0 = parse_decklist(&fs::read_to_string(&decks[0])?)?
+                    .resolve_lenient(&catalog)
+                    .0;
+                let d1 = parse_decklist(&fs::read_to_string(&decks[1])?)?
+                    .resolve_lenient(&catalog)
+                    .0;
                 [d0, d1]
             };
 
