@@ -854,6 +854,24 @@ fn builtin_entries() -> Vec<CardEntry> {
             &["R"],
             Some(("3", "2")),
         ),
+        single_face(
+            "26f5e8c2-1c89-4242-b458-7b02c2d9a940",
+            "Mindslaver",
+            Some("{6}"),
+            6,
+            "Legendary Artifact",
+            &[],
+            None,
+        ),
+        single_face(
+            "a09a43d2-8a74-415d-8854-0771ef3c431f",
+            "Willbender",
+            Some("{1}{U}"),
+            2,
+            "Creature — Human Wizard",
+            &["U"],
+            Some(("1", "2")),
+        ),
         // Multi-face cards covering every major CardLayout
         two_face(
             "f7a21b16-4f3b-4267-8483-5324c38e8329",

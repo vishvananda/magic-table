@@ -65,23 +65,28 @@ Remote Client-Server Mode (online host + remote bots over WebSocket):
   keepalive), and deterministic in-memory test transports.
 - `crates/magic-table-botkit` — Reusable guest-bot utilities:
   `BeliefTracker` (with `StreamCursor` SHA-256 verification and hidden-draw
-  lineage), `CastPlanCache` (CR 601.2 staged-prompt plan matcher & `Cancel`
-  blacklist), `SequentialCombatFactorizer`, `BotHandler`, `FirstLegalBot`,
-  and dual-transport `BotClient` (`stdio` & WebSocket `join_table` /
-  `resume_table`).
+  lineage), `DeckPosterior` (open-deck exact hypergeometric and closed-deck
+  Dirichlet-multinomial inference), `CastPlanCache` (CR 601.2 staged-prompt
+  plan matcher & `Cancel` blacklist), `SequentialCombatFactorizer`,
+  `BotHandler`, `FirstLegalBot`, and dual-transport `BotClient` (`stdio` &
+  WebSocket `join_table` / `resume_table`).
 - `crates/magic-table-runner` (`table-runner` binary) — Local stdio NDJSON
-  match supervisor and in-process test driver featuring `hello` negotiation,
-  `validate_deck` preflight gating, simultaneous prompt support, per-seat
-  chess clocks, non-mutating illegal-action retry loops, archival NDJSON
-  hash-chain recording/verification, and deterministic `MockHost`.
+  match supervisor, Best-of-3 `DeckPartition` sideboarding, CR 733.2
+  `LoopShortcut` helpers, $N \times M$ Host × Bot round-robin tournament
+  runner (`table-runner tournament`), per-seat chess clocks, non-mutating
+  illegal-action retry loops, archival NDJSON hash-chain
+  recording/verification, and deterministic 2–8 seat `MockHost`.
 - `crates/magic-table-server` (`table-server` binary) — Online HTTP +
   WebSocket match server (`/healthz`, `/v1/tables`, `/v1/tables/{id}`,
   `/v1/tables/{id}/ws`) with `TCP_NODELAY`, async/blocking Host separation,
   constant-time seat/spectator auth tokens, bounded `StreamCursor` reconnect
-  replay/resync ring buffers, disconnect grace timers, and bounded
-  non-blocking spectator isolation.
-- Planned Phase 2 crate: `magic-table-conformance` (hidden-twin permutation
-  fuzzer, CR 400.7 LKI suite, and hydration fidelity gate).
+  replay/resync ring buffers, disconnect grace timers, 2–8 seat multiplayer
+  support, and bounded non-blocking spectator isolation.
+- `crates/magic-table-conformance` (`table-conformance` binary) — Automated
+  Phase 2 conformance and anti-leak verification gates: Hidden-Twin
+  Permutation Invariance Fuzzer (50 permutations), CR 400.7 lifecycle /
+  departed-source LKI / face-down peek suite, CR 601.2i mid-announcement
+  silence & `Cancel` rollback suite, and `R-OBS-1` Hydration Fidelity Gate.
 
 ## Development
 

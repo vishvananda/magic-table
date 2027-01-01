@@ -18,6 +18,7 @@ pub mod cast_plan;
 pub mod client;
 pub mod combat;
 pub mod error;
+pub mod posterior;
 
 pub use belief::{BeliefError, BeliefTracker, HiddenDrawRecord, SeatBelief};
 pub use cast_plan::{CastPlan, CastPlanCache};
@@ -30,3 +31,4 @@ pub use combat::{
     SequentialCombatFactorizer,
 };
 pub use error::BotkitError;
+pub use posterior::{DeckPosterior, DeckPrior, hypergeometric_at_least_one};

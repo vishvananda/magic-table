@@ -15,7 +15,7 @@ use magic_table_proto::{
     RejectionReasonCode, SeatId, SeatObservation, SeatRole, ServerToClientMessage, StreamCursor,
     TableStatus, TerminalClassification, TerminalReason, TimeControl,
 };
-use magic_table_runner::{sample_deck_blue_red, sample_deck_red_aggro};
+use magic_table_runner::{sample_deck_blue_red, sample_deck_commander, sample_deck_red_aggro};
 use magic_table_server::{
     CreateTableRequest, CreateTableResponse, HealthResponse, ServerConfig, TableInfoResponse,
     TableServer,
@@ -751,6 +751,83 @@ async fn remote_ring_eviction_falls_back_to_full_resync_and_invalid_deck_returns
         .expect("game over");
     let over1 = bot1_task.await.expect("join b1").expect("b1 over");
     assert_eq!(over0.winners, over1.winners);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_four_player_commander_table_completes_over_websocket() {
+    let server = TableServer::start(ServerConfig::localhost_mock())
+        .await
+        .expect("start server");
+    let addr = server.local_addr();
+    let create_req = CreateTableRequest {
+        format: "commander".to_owned(),
+        deck_disclosure: DeckDisclosure::Closed,
+        mana_mode: ManaMode::EngineAutopay,
+        combat_damage_mode: CombatDamageMode::Manual,
+        starting_life: 10,
+        match_seed: Some(4040),
+        time_control: TimeControl {
+            bank_ms: 60_000,
+            increment_ms: 500,
+            max_decision_ms: 10_000,
+            network_grace_ms: 100,
+            reconnect_grace_ms: 10_000,
+        },
+        decks: vec![
+            sample_deck_commander(),
+            sample_deck_commander(),
+            sample_deck_commander(),
+            sample_deck_commander(),
+        ],
+    };
+    let (status, body) = http_json(
+        addr,
+        "POST",
+        "/v1/tables",
+        Some(&serde_json::to_string(&create_req).expect("serialize")),
+    )
+    .await;
+    assert_eq!(status, 201, "4p create response: {body}");
+    let created: CreateTableResponse = serde_json::from_str(&body).expect("created");
+    assert_eq!(created.seats.len(), 4);
+    let ws_url = server.ws_url(&created.table_id);
+
+    let mut tasks = Vec::new();
+    for seat_cred in created.seats {
+        let url = ws_url.clone();
+        let tid = created.table_id.clone();
+        let token = seat_cred.seat_token;
+        let seat_idx = seat_cred.seat.0;
+        tasks.push(tokio::spawn(async move {
+            let mut client = BotClient::new(FirstLegalBot::new(format!("ws-cmdr-{seat_idx}")));
+            client
+                .connect_and_run(
+                    &url,
+                    RemoteJoinConfig {
+                        table_id: tid,
+                        seat_token: token,
+                        role: SeatRole::Player,
+                        preferred_observation_mode: ObservationMode::FullEveryDecision,
+                    },
+                )
+                .await
+                .expect("4p ws bot")
+                .expect("4p game over")
+        }));
+    }
+
+    let mut winners = None;
+    for task in tasks {
+        let over = task.await.expect("join 4p task");
+        assert_eq!(over.winners.len(), 1);
+        if let Some(prev) = &winners {
+            assert_eq!(prev, &over.winners);
+        } else {
+            winners = Some(over.winners);
+        }
+    }
 
     server.shutdown().await;
 }

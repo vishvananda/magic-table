@@ -13,8 +13,8 @@ use magic_table_botkit::{BotClient, FirstLegalBot};
 use magic_table_catalog::{CardCatalog, parse_decklist};
 use magic_table_proto::{CombatDamageMode, DeckDisclosure, ManaMode, TimeControl};
 use magic_table_runner::{
-    ArchiveWriter, MatchConfig, MatchRunner, MockHost, SubprocessSpec, sample_deck_blue_red,
-    sample_deck_red_aggro,
+    ArchiveWriter, MatchConfig, MatchRunner, MockHost, NamedBotSpec, NamedHostSpec, SubprocessSpec,
+    TournamentConfig, run_round_robin_tournament, sample_deck_blue_red, sample_deck_red_aggro,
 };
 
 #[derive(Parser)]
@@ -82,6 +82,39 @@ enum Command {
         #[arg(long, default_value = "first-legal-bot")]
         name: String,
     },
+    /// Run an N x M Host x Bot round-robin tournament matrix over stdio NDJSON.
+    Tournament {
+        /// Named host commands in `name=cmd args...` format.
+        #[arg(long = "host", required = true)]
+        hosts: Vec<String>,
+        /// Named bot commands in `name=cmd args...` format.
+        #[arg(long = "bot", required = true)]
+        bots: Vec<String>,
+        /// Optional pair of decklist files (defaults to built-in sample decks).
+        #[arg(long = "deck")]
+        decks: Vec<PathBuf>,
+        /// Games per ordered `(bot_a, bot_b)` pairing on each host.
+        #[arg(long, default_value_t = 2)]
+        games_per_pair: usize,
+        /// Format identifier.
+        #[arg(long, default_value = "freeform")]
+        format: String,
+        /// Starting life total.
+        #[arg(long, default_value_t = 20)]
+        starting_life: i32,
+        /// Decklist disclosure policy.
+        #[arg(long, value_enum, default_value_t = CliDisclosure::Open)]
+        disclosure: CliDisclosure,
+        /// Mana payment mode.
+        #[arg(long, value_enum, default_value_t = CliManaMode::EngineAutopay)]
+        mana_mode: CliManaMode,
+        /// Base deterministic seed.
+        #[arg(long, default_value_t = 100)]
+        seed: u64,
+        /// Emit machine-readable JSON instead of a Markdown table.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -104,6 +137,17 @@ fn parse_cmd_spec(raw: &str) -> Result<SubprocessSpec, String> {
         .to_owned();
     let args = parts.map(ToOwned::to_owned).collect();
     Ok(SubprocessSpec { program, args })
+}
+
+fn parse_named_cmd(raw: &str) -> Result<(String, SubprocessSpec), String> {
+    let (name, cmd) = raw
+        .split_once('=')
+        .ok_or_else(|| format!("expected 'name=command args...', got '{raw}'"))?;
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("participant name must not be empty".to_owned());
+    }
+    Ok((trimmed.to_owned(), parse_cmd_spec(cmd)?))
 }
 
 fn main() -> ExitCode {
@@ -220,6 +264,80 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     "final_clocks_ms": outcome.final_clocks_ms,
                 }))?
             );
+            Ok(())
+        }
+        Command::Tournament {
+            hosts,
+            bots,
+            decks,
+            games_per_pair,
+            format,
+            starting_life,
+            disclosure,
+            mana_mode,
+            seed,
+            json,
+        } => {
+            let host_specs: Vec<NamedHostSpec> = hosts
+                .iter()
+                .map(|raw| {
+                    let (name, spec) = parse_named_cmd(raw)?;
+                    Ok::<_, String>(NamedHostSpec { name, spec })
+                })
+                .collect::<Result<_, _>>()?;
+            let bot_specs: Vec<NamedBotSpec> = bots
+                .iter()
+                .map(|raw| {
+                    let (name, spec) = parse_named_cmd(raw)?;
+                    Ok::<_, String>(NamedBotSpec { name, spec })
+                })
+                .collect::<Result<_, _>>()?;
+
+            let catalog = CardCatalog::builtin();
+            let deck_pair = if decks.is_empty() {
+                [sample_deck_red_aggro(), sample_deck_blue_red()]
+            } else if decks.len() == 1 {
+                let d0 = parse_decklist(&fs::read_to_string(&decks[0])?)?.resolve(&catalog)?;
+                [d0.clone(), d0]
+            } else {
+                let d0 = parse_decklist(&fs::read_to_string(&decks[0])?)?.resolve(&catalog)?;
+                let d1 = parse_decklist(&fs::read_to_string(&decks[1])?)?.resolve(&catalog)?;
+                [d0, d1]
+            };
+
+            let cfg = TournamentConfig {
+                hosts: host_specs,
+                bots: bot_specs,
+                decks: deck_pair,
+                games_per_pair,
+                format,
+                starting_life,
+                deck_disclosure: match disclosure {
+                    CliDisclosure::Open => DeckDisclosure::Open,
+                    CliDisclosure::Closed => DeckDisclosure::Closed,
+                },
+                mana_mode: match mana_mode {
+                    CliManaMode::EngineAutopay => ManaMode::EngineAutopay,
+                    CliManaMode::InteractiveTap => ManaMode::InteractiveTap,
+                },
+                combat_damage_mode: CombatDamageMode::Manual,
+                time_control: TimeControl {
+                    bank_ms: 60_000,
+                    increment_ms: 500,
+                    max_decision_ms: 10_000,
+                    network_grace_ms: 0,
+                    reconnect_grace_ms: 0,
+                },
+                max_retries_per_decision: 2,
+                base_seed: seed,
+            };
+
+            let report = run_round_robin_tournament(&cfg)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.render_markdown_table());
+            }
             Ok(())
         }
     }

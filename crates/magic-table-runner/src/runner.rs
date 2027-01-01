@@ -104,6 +104,12 @@ pub struct MatchOutcome {
     pub total_steps: usize,
     /// Total illegal-action retries observed across all seats.
     pub total_retries: usize,
+    /// Per-seat decision counts (excluding retries).
+    pub seat_decisions: BTreeMap<SeatId, usize>,
+    /// Per-seat cumulative decision wall time in milliseconds.
+    pub seat_decision_ms: BTreeMap<SeatId, u64>,
+    /// Per-seat rejected action retry counts.
+    pub seat_retries: BTreeMap<SeatId, usize>,
     /// Final remaining chess clock banks in milliseconds.
     pub final_clocks_ms: BTreeMap<SeatId, u64>,
     /// Non-empty when `validate_deck` preflight rejected a deck prior to turn 1.
@@ -228,6 +234,9 @@ impl MatchRunner {
                 },
                 total_steps: 0,
                 total_retries: 0,
+                seat_decisions: BTreeMap::new(),
+                seat_decision_ms: BTreeMap::new(),
+                seat_retries: BTreeMap::new(),
                 final_clocks_ms: clock.all_remaining_ms().clone(),
                 unsupported_deck_cards,
             });
@@ -281,6 +290,7 @@ impl MatchRunner {
         let mut is_initial = true;
         let mut total_steps = 0usize;
         let mut total_retries = 0usize;
+        let mut telemetry = SeatTelemetry::default();
         let mut outstanding: BTreeMap<SeatId, OutstandingPrompt> = BTreeMap::new();
         let mut forfeit_classification: Option<TerminalClassification> = None;
 
@@ -338,6 +348,9 @@ impl MatchRunner {
                     classification,
                     total_steps,
                     total_retries,
+                    seat_decisions: telemetry.decisions,
+                    seat_decision_ms: telemetry.decision_ms,
+                    seat_retries: telemetry.retries,
                     final_clocks_ms: clock.all_remaining_ms().clone(),
                     unsupported_deck_cards,
                 });
@@ -427,6 +440,7 @@ impl MatchRunner {
                 &mut clock,
                 total_steps,
                 &mut total_retries,
+                &mut telemetry,
                 archive.as_deref_mut(),
             )?;
 
@@ -449,6 +463,13 @@ struct StepResultFields {
     terminal_reason: Option<TerminalReason>,
 }
 
+#[derive(Default)]
+struct SeatTelemetry {
+    decisions: BTreeMap<SeatId, usize>,
+    decision_ms: BTreeMap<SeatId, u64>,
+    retries: BTreeMap<SeatId, usize>,
+}
+
 struct CollectedStep {
     next_step: StepResultFields,
     forfeit: Option<TerminalClassification>,
@@ -467,6 +488,7 @@ fn collect_seat_step<H: HostDriver + ?Sized, W: Write>(
     clock: &mut ChessClock,
     step_index: usize,
     total_retries: &mut usize,
+    telemetry: &mut SeatTelemetry,
     mut archive: Option<&mut ArchiveWriter<W>>,
 ) -> Result<CollectedStep, RunnerError> {
     loop {
@@ -521,6 +543,8 @@ fn collect_seat_step<H: HostDriver + ?Sized, W: Write>(
                         rejected: None,
                     })?;
                 }
+                *telemetry.decisions.entry(seat).or_insert(0) += 1;
+                *telemetry.decision_ms.entry(seat).or_insert(0) += elapsed_ms;
                 outstanding.remove(&seat);
 
                 if clock.charge_decision(seat, elapsed_ms, true).is_err() && !finished {
@@ -558,6 +582,8 @@ fn collect_seat_step<H: HostDriver + ?Sized, W: Write>(
                 ..
             } => {
                 *total_retries += 1;
+                *telemetry.retries.entry(seat).or_insert(0) += 1;
+                *telemetry.decision_ms.entry(seat).or_insert(0) += elapsed_ms;
                 if let Some(writer) = archive.as_deref_mut() {
                     writer.write_record(&ArchiveRecord::ActionAttempt {
                         game_id: config.game_id.clone(),
@@ -571,6 +597,8 @@ fn collect_seat_step<H: HostDriver + ?Sized, W: Write>(
                 }
 
                 if clock.charge_decision(seat, elapsed_ms, false).is_err() {
+                    *telemetry.decisions.entry(seat).or_insert(0) += 1;
+                    *telemetry.decision_ms.entry(seat).or_insert(0) += elapsed_ms;
                     outstanding.remove(&seat);
                     let forfeit_reply = host.request(RunnerToHostMessage::ForceForfeit {
                         game_id: config.game_id.clone(),
@@ -593,6 +621,8 @@ fn collect_seat_step<H: HostDriver + ?Sized, W: Write>(
                 };
                 entry.retries_used = entry.retries_used.saturating_add(1);
                 if entry.retries_used > config.max_retries_per_decision {
+                    *telemetry.decisions.entry(seat).or_insert(0) += 1;
+                    *telemetry.decision_ms.entry(seat).or_insert(0) += elapsed_ms;
                     outstanding.remove(&seat);
                     let forfeit_reply = host.request(RunnerToHostMessage::ForceForfeit {
                         game_id: config.game_id.clone(),

@@ -574,23 +574,24 @@ impl BeliefTracker {
                 observer_scope: _,
                 entries,
             } => {
+                // Count multiplicities per `(owner, card)` inside this single observation so
+                // revealing e.g. two copies of Lightning Bolt via Thoughtseize records both
+                // copies even before `reconcile_observation` populates `hand_count`.
+                let mut observed_hand_counts: Vec<(SeatId, CardRef, usize)> = Vec::new();
                 for entry in entries {
-                    let belief = self.seat_mut(entry.owner);
                     match entry.zone_pos.zone {
                         ZoneKind::Hand => {
-                            let existing_count = belief
-                                .known_hand_cards
-                                .iter()
-                                .filter(|known| cards_match(known, &entry.card))
-                                .count();
-                            let cap = usize::try_from(belief.hand_count).unwrap_or(usize::MAX);
-                            if existing_count == 0
-                                || (cap > 0 && belief.known_hand_cards.len() < cap)
+                            if let Some((_, _, cnt)) = observed_hand_counts
+                                .iter_mut()
+                                .find(|(s, c, _)| *s == entry.owner && cards_match(c, &entry.card))
                             {
-                                belief.insert_known_hand_card(entry.card.clone());
+                                *cnt += 1;
+                            } else {
+                                observed_hand_counts.push((entry.owner, entry.card.clone(), 1));
                             }
                         }
                         ZoneKind::Library => {
+                            let belief = self.seat_mut(entry.owner);
                             if let Some(top_idx) = entry.zone_pos.position_from_top {
                                 belief.set_library_pin(
                                     entry.card.clone(),
@@ -609,6 +610,17 @@ impl BeliefTracker {
                         | ZoneKind::Exile
                         | ZoneKind::Command
                         | ZoneKind::Sideboard => {}
+                    }
+                }
+                for (owner, card, observed_count) in observed_hand_counts {
+                    let belief = self.seat_mut(owner);
+                    let existing_count = belief
+                        .known_hand_cards
+                        .iter()
+                        .filter(|known| cards_match(known, &card))
+                        .count();
+                    for _ in existing_count..observed_count {
+                        belief.insert_known_hand_card(card.clone());
                     }
                 }
             }

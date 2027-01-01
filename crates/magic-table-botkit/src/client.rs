@@ -526,11 +526,24 @@ pub fn first_legal_answer(
             AnswerSpec::Value { choice }
         }
         PromptSpec::MatchControl {
-            control_kind: _,
+            control_kind,
             details,
-        } => AnswerSpec::MatchControl {
-            details: details.clone(),
-        },
+        } => {
+            let reply_details = match control_kind.as_str() {
+                "deck_partition" => {
+                    // Keep the proposed current main deck unchanged (valid Bo3 sideboard no-op).
+                    details.get("current_main").cloned().map_or_else(
+                        || details.clone(),
+                        |current_main| serde_json::json!({ "main": current_main }),
+                    )
+                }
+                "reply_loop_shortcut" => serde_json::json!({ "accepted": true }),
+                _ => details.clone(),
+            };
+            AnswerSpec::MatchControl {
+                details: reply_details,
+            }
+        }
     };
 
     DecisionAnswer::Submit {

@@ -1,0 +1,25 @@
+[package]
+name = "magic-table-conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Automated Phase 2 conformance and anti-leak verification gates for magic-table/v1 hosts and hydrators"
+
+[[bin]]
+name = "table-conformance"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+magic-table-botkit = { workspace = true }
+magic-table-catalog = { workspace = true }
+magic-table-proto = { workspace = true }
+magic-table-runner = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

@@ -10,13 +10,16 @@ use magic_table_botkit::{
     BotHandler, ChooseContext, FirstLegalBot, RejectedContext, client::first_legal_answer,
 };
 use magic_table_proto::{
-    AnswerSpec, BotCapabilities, BotTier, CardRef, ChoiceId, DecisionAnswer, DecisionPurpose,
-    DeckCardEntry, DeckDisclosure, DeckSpec, ManaMode, PromptSpec, RejectionReasonCode, SeatId,
-    TerminalClassification, TerminalReason,
+    AnswerSpec, BotCapabilities, BotTier, CardRef, ChoiceId, CombatDamageMode, DecisionAnswer,
+    DecisionPurpose, DeckCardEntry, DeckDisclosure, DeckSpec, ManaMode, PromptSpec,
+    RejectionReasonCode, SeatId, TerminalClassification, TerminalReason, TimeControl,
 };
 use magic_table_runner::{
-    ArchiveWriter, BotDriver, InProcessBotDriver, InProcessHostDriver, MatchConfig, MatchRunner,
-    MockHost, SubprocessSpec, sample_deck_blue_red, sample_deck_red_aggro, verify_archive_ndjson,
+    ArchiveWriter, Bo3Config, BotDriver, InProcessBotDriver, InProcessHostDriver,
+    LoopShortcutProposal, LoopShortcutReply, MatchConfig, MatchRunner, MockHost, NamedBotSpec,
+    NamedHostSpec, SubprocessSpec, TournamentConfig, build_loop_shortcut_reply_prompt,
+    run_best_of_three, run_round_robin_tournament, sample_deck_blue_red, sample_deck_commander,
+    sample_deck_mechanics_torture, sample_deck_red_aggro, verify_archive_ndjson,
 };
 
 #[test]
@@ -348,4 +351,240 @@ fn concede_classifies_as_gameplay_conceded_not_technical_forfeit() {
             reason: TerminalReason::Conceded
         }
     );
+}
+
+#[test]
+fn phase3_interactive_tap_mindslaver_modifiers_and_four_player_commander() {
+    struct Phase3InspectorBot {
+        inner: FirstLegalBot,
+        saw_pay_mana: Arc<AtomicBool>,
+        saw_mindslaver_redirect: Arc<AtomicBool>,
+        saw_modifier_fact: Arc<AtomicBool>,
+    }
+
+    impl BotHandler for Phase3InspectorBot {
+        fn capabilities(&self) -> BotCapabilities {
+            let mut caps = self.inner.capabilities();
+            caps.preferred_mana_mode = ManaMode::InteractiveTap;
+            caps
+        }
+
+        fn choose(&mut self, ctx: &ChooseContext<'_>) -> DecisionAnswer {
+            if matches!(ctx.prompt.spec, PromptSpec::PayMana { .. }) {
+                self.saw_pay_mana.store(true, Ordering::SeqCst);
+            }
+            if ctx.prompt.controller_seat != ctx.prompt.affected_seat {
+                self.saw_mindslaver_redirect.store(true, Ordering::SeqCst);
+                // Under CR 720.4, controller MUST see affected player's hand!
+                if let Some(obs) = ctx.observation
+                    && let Some(affected) = obs
+                        .players
+                        .iter()
+                        .find(|p| p.seat == ctx.prompt.affected_seat)
+                {
+                    assert!(
+                        affected.hand.is_some(),
+                        "Mindslaver controller must see controlled player's hand"
+                    );
+                }
+            }
+            if let Some(obs) = ctx.observation {
+                for p in &obs.players {
+                    for perm in &p.battlefield {
+                        if !perm.modifiers_summary.is_empty() {
+                            self.saw_modifier_fact.store(true, Ordering::SeqCst);
+                        }
+                    }
+                }
+            }
+            self.inner.choose(ctx)
+        }
+    }
+
+    // 1. InteractiveTap + Mindslaver + ActiveModifierFact match
+    let saw_pay = Arc::new(AtomicBool::new(false));
+    let saw_slaver = Arc::new(AtomicBool::new(false));
+    let saw_mod = Arc::new(AtomicBool::new(false));
+    let mut cfg = MatchConfig::local_default(
+        "phase3-mechanics",
+        vec![
+            sample_deck_mechanics_torture(),
+            sample_deck_mechanics_torture(),
+        ],
+    );
+    cfg.mana_mode = ManaMode::InteractiveTap;
+    cfg.starting_life = 14;
+
+    let mut host = InProcessHostDriver::new(MockHost::new());
+    let mut drivers: Vec<Box<dyn BotDriver>> = vec![
+        Box::new(InProcessBotDriver::spawn(Phase3InspectorBot {
+            inner: FirstLegalBot::new("p3-s0"),
+            saw_pay_mana: Arc::clone(&saw_pay),
+            saw_mindslaver_redirect: Arc::clone(&saw_slaver),
+            saw_modifier_fact: Arc::clone(&saw_mod),
+        })),
+        Box::new(InProcessBotDriver::spawn(Phase3InspectorBot {
+            inner: FirstLegalBot::new("p3-s1"),
+            saw_pay_mana: Arc::clone(&saw_pay),
+            saw_mindslaver_redirect: Arc::clone(&saw_slaver),
+            saw_modifier_fact: Arc::clone(&saw_mod),
+        })),
+    ];
+    let outcome =
+        MatchRunner::run_with_drivers::<_, std::io::Sink>(&cfg, &mut host, &mut drivers, None)
+            .expect("phase 3 mechanics match");
+    assert_eq!(outcome.winners.len(), 1);
+    assert!(
+        saw_pay.load(Ordering::SeqCst),
+        "InteractiveTap must pose PromptSpec::PayMana"
+    );
+    assert!(
+        saw_slaver.load(Ordering::SeqCst),
+        "Mindslaver must trigger controller_seat != affected_seat redirection"
+    );
+    assert!(
+        saw_mod.load(Ordering::SeqCst),
+        "Giant Growth must emit ActiveModifierFact"
+    );
+
+    // 2. 4-Player Commander Multiplayer Match
+    let mut cmdr_cfg = MatchConfig::local_default(
+        "phase3-commander-4p",
+        vec![
+            sample_deck_commander(),
+            sample_deck_commander(),
+            sample_deck_commander(),
+            sample_deck_commander(),
+        ],
+    );
+    cmdr_cfg.format = "commander".to_owned();
+    cmdr_cfg.starting_life = 12;
+    cmdr_cfg.deck_disclosure = DeckDisclosure::Closed;
+    let mut host4 = InProcessHostDriver::new(MockHost::new());
+    let mut bots4: Vec<Box<dyn BotDriver>> = (0..4)
+        .map(|i| {
+            Box::new(InProcessBotDriver::spawn(FirstLegalBot::new(format!(
+                "cmdr-bot-{i}"
+            )))) as Box<dyn BotDriver>
+        })
+        .collect();
+    let outcome4 =
+        MatchRunner::run_with_drivers::<_, std::io::Sink>(&cmdr_cfg, &mut host4, &mut bots4, None)
+            .expect("4-player commander match must complete");
+    assert_eq!(outcome4.winners.len(), 1);
+    assert_eq!(outcome4.bot_capabilities.len(), 4);
+}
+
+#[test]
+fn phase3_bo3_sideboarding_loop_shortcut_and_round_robin_tournament() {
+    // 1. Bo3 Sideboarding flow
+    let mut base = MatchConfig::local_default(
+        "bo3-test",
+        vec![sample_deck_red_aggro(), sample_deck_blue_red()],
+    );
+    base.starting_life = 10;
+    let bo3_cfg = Bo3Config {
+        base_config: base,
+        min_main_cards: 20,
+        wins_needed: 2,
+    };
+    let sideboard_calls = Arc::new(AtomicUsize::new(0));
+    let sb_counter = Arc::clone(&sideboard_calls);
+    let bo3 = run_best_of_three(
+        &bo3_cfg,
+        || Ok(Box::new(InProcessHostDriver::new(MockHost::new()))),
+        || {
+            Ok(vec![
+                Box::new(InProcessBotDriver::spawn(FirstLegalBot::new("bo3-0"))),
+                Box::new(InProcessBotDriver::spawn(FirstLegalBot::new("bo3-1"))),
+            ])
+        },
+        move |_seat, prompt, _deck| {
+            sb_counter.fetch_add(1, Ordering::SeqCst);
+            first_legal_answer(prompt, &BTreeSet::new())
+        },
+    )
+    .expect("Bo3 match must complete");
+    assert!(bo3.match_winner.is_some());
+    assert!(bo3.games.len() >= 2 && bo3.games.len() <= 3);
+    assert!(sideboard_calls.load(Ordering::SeqCst) >= 2);
+
+    // 2. CR 733.2 LoopShortcut prompt/reply negotiation
+    let proposal = LoopShortcutProposal {
+        proposer: SeatId(0),
+        iterations: 100,
+        loop_tag: "infinite_mana_loop".to_owned(),
+    };
+    let loop_prompt =
+        build_loop_shortcut_reply_prompt(50, SeatId(1), &proposal).expect("loop prompt");
+    let loop_ans = first_legal_answer(&loop_prompt, &BTreeSet::new());
+    if let DecisionAnswer::Submit {
+        payload: AnswerSpec::MatchControl { details },
+        ..
+    } = loop_ans
+    {
+        let parsed: LoopShortcutReply = serde_json::from_value(details).expect("loop reply");
+        assert!(parsed.accepted);
+    } else {
+        panic!("expected MatchControl answer for loop shortcut");
+    }
+
+    // 3. Round-Robin Tournament over real stdio subprocesses
+    let bin = env!("CARGO_BIN_EXE_table-runner");
+    let tourney_cfg = TournamentConfig {
+        hosts: vec![NamedHostSpec {
+            name: "mock".to_owned(),
+            spec: SubprocessSpec {
+                program: bin.to_owned(),
+                args: vec!["mock-host".to_owned()],
+            },
+        }],
+        bots: vec![
+            NamedBotSpec {
+                name: "bot-a".to_owned(),
+                spec: SubprocessSpec {
+                    program: bin.to_owned(),
+                    args: vec![
+                        "mock-bot".to_owned(),
+                        "--name".to_owned(),
+                        "bot-a".to_owned(),
+                    ],
+                },
+            },
+            NamedBotSpec {
+                name: "bot-b".to_owned(),
+                spec: SubprocessSpec {
+                    program: bin.to_owned(),
+                    args: vec![
+                        "mock-bot".to_owned(),
+                        "--name".to_owned(),
+                        "bot-b".to_owned(),
+                    ],
+                },
+            },
+        ],
+        decks: [sample_deck_red_aggro(), sample_deck_blue_red()],
+        games_per_pair: 1,
+        format: "freeform".to_owned(),
+        starting_life: 10,
+        deck_disclosure: DeckDisclosure::Open,
+        mana_mode: ManaMode::EngineAutopay,
+        combat_damage_mode: CombatDamageMode::Manual,
+        time_control: TimeControl {
+            bank_ms: 30_000,
+            increment_ms: 250,
+            max_decision_ms: 5_000,
+            network_grace_ms: 0,
+            reconnect_grace_ms: 0,
+        },
+        max_retries_per_decision: 2,
+        base_seed: 900,
+    };
+    let report = run_round_robin_tournament(&tourney_cfg).expect("tournament");
+    assert_eq!(report.total_games, 2);
+    assert_eq!(report.total_skipped, 0);
+    let cell_a = report.cell("mock", "bot-a").expect("cell a");
+    assert_eq!(cell_a.games_played, 2);
+    assert_eq!(cell_a.technical_forfeits, 0);
+    assert!(report.render_markdown_table().contains("| mock | bot-a |"));
 }

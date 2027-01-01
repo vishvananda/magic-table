@@ -6,6 +6,7 @@ members = [
     "crates/magic-table-botkit",
     "crates/magic-table-runner",
     "crates/magic-table-server",
+    "crates/magic-table-conformance",
 ]
 resolver = "3"
 
