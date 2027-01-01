@@ -1,0 +1,13 @@
+# Universal Challenge Pack 03: UW Control / Tempo
+# Verified 100% supported by Gaussian, Phase, Cantrip, Vizier, and Ironsmith
+12 Island
+12 Plains
+4 Counterspell
+4 Swords to Plowshares
+4 Think Twice
+4 Treasure Cruise
+4 Wall of Omens
+4 The Birth of Meletis
+4 Valley Floodcaller
+4 Serra Angel
+4 Generous Gift
