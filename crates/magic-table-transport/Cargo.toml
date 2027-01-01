@@ -1,0 +1,20 @@
+[package]
+name = "magic-table-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Bounded stdio NDJSON and WebSocket transports for magic-table/v1"
+
+[dependencies]
+futures-util = { workspace = true }
+magic-table-proto = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+
+[lints]
+workspace = true

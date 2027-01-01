@@ -8,9 +8,50 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 /// Zero-based player seat index (`0..max_seats`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+///
+/// Serializes as a JSON integer (`0`) in value positions and as a decimal
+/// string (`"0"`) when used as a JSON object map key (`BTreeMap<SeatId, _>`).
+/// Deserialization accepts both integer and decimal-string representations so
+/// internally tagged enum envelopes (`#[serde(tag = "type")]`) deserialize
+/// `BTreeMap<SeatId, _>` cleanly through `serde`'s buffered `Content` layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct SeatId(pub u8);
+
+impl<'de> Deserialize<'de> for SeatId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl de::Visitor<'_> for Visitor {
+            type Value = SeatId;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a seat index (u8 integer or decimal string key)")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                u8::try_from(value)
+                    .map(SeatId)
+                    .map_err(|_| E::custom(format!("seat index out of u8 range: {value}")))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                u8::try_from(value)
+                    .map(SeatId)
+                    .map_err(|_| E::custom(format!("seat index out of u8 range: {value}")))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                value
+                    .parse::<u8>()
+                    .map(SeatId)
+                    .map_err(|_| E::custom(format!("invalid seat index key: '{value}'")))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
 
 /// Opaque server-minted choice identifier valid within one `DecisionPrompt`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -1,0 +1,19 @@
+[package]
+name = "magic-table-botkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Reusable belief tracker, cast plan cache, combat factorizer, and dual-transport bot client for magic-table/v1"
+
+[dependencies]
+magic-table-proto = { workspace = true }
+magic-table-transport = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

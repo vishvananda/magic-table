@@ -54,9 +54,34 @@ Remote Client-Server Mode (online host + remote bots over WebSocket):
   `ObjHandle` (`o_<16hex>`), `CardRef`, `StreamCursor`, `RedactedEvent`,
   `SeatObservation`, 14 `PromptSpec`/`AnswerSpec` shapes, local and remote
   session envelopes, and canonical SHA-256 stream digesting.
-- Planned Phase 0–1 crates (see [design/protocol.md](design/protocol.md)):
-  `magic-table-catalog`, `magic-table-transport`, `magic-table-runner`,
-  `magic-table-server`, `magic-table-botkit`, and `magic-table-conformance`.
+- `crates/magic-table-catalog` — Canonical card lookup (`CardCatalog`,
+  `CardEntry`), NFC/diacritic name normalization, split/DFC/adventure face
+  parsing, `CardRef` enrichment, plain-text decklist parsing, and deck
+  validation rules.
+- `crates/magic-table-transport` — Hard framing limits from
+  [design/spec.md](design/spec.md), `SyncTransport`/`AsyncTransport` traits,
+  OOM-safe bounded `StdioNdjsonTransport`/`AsyncNdjsonTransport`, RFC 6455
+  `WebSocketTransport` (`TCP_NODELAY`, binary-frame refusal, Ping/Pong
+  keepalive), and deterministic in-memory test transports.
+- `crates/magic-table-botkit` — Reusable guest-bot utilities:
+  `BeliefTracker` (with `StreamCursor` SHA-256 verification and hidden-draw
+  lineage), `CastPlanCache` (CR 601.2 staged-prompt plan matcher & `Cancel`
+  blacklist), `SequentialCombatFactorizer`, `BotHandler`, `FirstLegalBot`,
+  and dual-transport `BotClient` (`stdio` & WebSocket `join_table` /
+  `resume_table`).
+- `crates/magic-table-runner` (`table-runner` binary) — Local stdio NDJSON
+  match supervisor and in-process test driver featuring `hello` negotiation,
+  `validate_deck` preflight gating, simultaneous prompt support, per-seat
+  chess clocks, non-mutating illegal-action retry loops, archival NDJSON
+  hash-chain recording/verification, and deterministic `MockHost`.
+- `crates/magic-table-server` (`table-server` binary) — Online HTTP +
+  WebSocket match server (`/healthz`, `/v1/tables`, `/v1/tables/{id}`,
+  `/v1/tables/{id}/ws`) with `TCP_NODELAY`, async/blocking Host separation,
+  constant-time seat/spectator auth tokens, bounded `StreamCursor` reconnect
+  replay/resync ring buffers, disconnect grace timers, and bounded
+  non-blocking spectator isolation.
+- Planned Phase 2 crate: `magic-table-conformance` (hidden-twin permutation
+  fuzzer, CR 400.7 LKI suite, and hydration fidelity gate).
 
 ## Development
 

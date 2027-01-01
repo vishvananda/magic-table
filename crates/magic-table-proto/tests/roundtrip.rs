@@ -282,6 +282,40 @@ fn choose_and_answer_roundtrip_and_exhaustive_spec_matching() {
     }
 }
 
+#[test]
+fn seat_id_map_keys_roundtrip_inside_internally_tagged_envelopes() {
+    let mut other_decks = BTreeMap::new();
+    other_decks.insert(
+        SeatId(1),
+        magic_table_proto::DisclosedDeck::CountsOnly {
+            main_count: 60,
+            sideboard_count: 15,
+            commanders: Vec::new(),
+        },
+    );
+    let start = ServerToClientMessage::GameStart {
+        game_id: "g-map-key".to_owned(),
+        format: "standard".to_owned(),
+        seat: Some(SeatId(0)),
+        num_seats: 2,
+        bot_seed: 99,
+        time_control: magic_table_proto::TimeControl {
+            bank_ms: 30_000,
+            increment_ms: 250,
+            max_decision_ms: 5_000,
+            network_grace_ms: 0,
+            reconnect_grace_ms: 0,
+        },
+        deck_disclosure: magic_table_proto::DeckDisclosure::Closed,
+        own_deck: None,
+        other_decks,
+    };
+    let wire = serde_json::to_string(&start).expect("serialize GameStart");
+    let parsed: ServerToClientMessage =
+        serde_json::from_str(&wire).expect("deserialize GameStart with SeatId map keys");
+    assert_eq!(parsed, start);
+}
+
 fn prompt_kind_name(spec: &PromptSpec) -> &'static str {
     match spec {
         PromptSpec::SelectAction { .. } => "select_action",

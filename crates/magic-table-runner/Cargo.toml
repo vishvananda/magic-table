@@ -1,0 +1,26 @@
+[package]
+name = "magic-table-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Local match supervisor, chess clock, archive recorder, and deterministic mock host for magic-table/v1"
+
+[[bin]]
+name = "table-runner"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+magic-table-botkit = { workspace = true }
+magic-table-catalog = { workspace = true }
+magic-table-proto = { workspace = true }
+magic-table-transport = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
