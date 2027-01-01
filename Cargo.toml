@@ -1,0 +1,42 @@
+[workspace]
+members = [
+    "crates/magic-table-proto",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.98"
+repository = "https://github.com/vishvananda/magic-table"
+
+[workspace.dependencies]
+magic-table-proto = { path = "crates/magic-table-proto" }
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.143"
+sha2 = "0.11.0"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unfulfilled_lint_expectations = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Allow long match tables on explicit protocol/engine boundary mappings while
+# keeping function argument counts and lint suppressions strictly governed.
+too_many_lines = "allow"
+too_many_arguments = "deny"
+allow_attributes_without_reason = "deny"
+wildcard_enum_match_arm = "deny"
+
+[profile.dev]
+debug = 0
+incremental = false
+split-debuginfo = "off"
+
+[profile.test]
+debug = 0
+incremental = false
+split-debuginfo = "off"
