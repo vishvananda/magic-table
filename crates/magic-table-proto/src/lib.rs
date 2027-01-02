@@ -11,6 +11,7 @@
 
 pub mod card;
 pub mod decision;
+mod extensions;
 pub mod ids;
 pub mod messages;
 pub mod observation;

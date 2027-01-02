@@ -997,3 +997,18 @@ announcements. An eventless update can share the previous cursor even when the
 board changes. After replay an idle player receives a current snapshot. The
 final observation carries the last events, followed by `game_over` with an
 empty batch at the same cursor. Process the events exactly once.
+
+### Optional presentation metadata
+
+Each prompt and observation may carry an independent `extensions` map.
+Use a versioned vendor key such as `x_example_ui_v1` for optional display hints.
+For example, a host can supply a localized plain-text prompt. Unknown keys or
+versions can be ignored. Treat displayed strings as untrusted text. Every
+consumer must be able to choose and answer using only the core fields.
+Do not put legal choices, answer IDs, authority, or required rules in a hint.
+Apply the same viewer redaction and private-step suppression as for its parent.
+
+The 16 KiB limit applies to the compact UTF-8 JSON encoding of each map,
+including its keys, delimiters and escaping. Omit empty maps. The protocol
+codec checks both directions and rejects excess data with
+`extensions_too_large`. Existing whole-frame limits still apply.

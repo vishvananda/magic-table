@@ -262,6 +262,8 @@ fn choose_and_answer_roundtrip_and_exhaustive_spec_matching() {
     let decoded: ServerToClientMessage = serde_json::from_str(&json).expect("deserialize choose");
     assert_eq!(decoded, choose);
 
+    check_extension_boundaries(&choose);
+
     let answer = ClientToServerMessage::Answer {
         game_id: "g-1".to_owned(),
         answer: DecisionAnswer::Submit {
@@ -333,4 +335,35 @@ fn prompt_kind_name(spec: &PromptSpec) -> &'static str {
         PromptSpec::ChooseValue { .. } => "choose_value",
         PromptSpec::MatchControl { .. } => "match_control",
     }
+}
+
+fn check_extension_boundaries(choose: &ServerToClientMessage) {
+    let mut wire = serde_json::to_value(choose).unwrap();
+    let empty = serde_json::json!({"x_future_v9": {"prompt": "\n🃏"}});
+    let room = magic_table_proto::MAX_EXTENSIONS_BYTES - serde_json::to_vec(&empty).unwrap().len();
+    for field in ["observation", "prompt"] {
+        assert!(wire[field].get("extensions").is_none());
+        wire[field]["extensions"] = empty.clone();
+        let payload = format!("\n🃏{}", "x".repeat(room));
+        wire[field]["extensions"]["x_future_v9"]["prompt"] = payload.clone().into();
+        let exact: ServerToClientMessage = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&exact).unwrap(), wire);
+        wire[field]["extensions"]["x_future_v9"]["prompt"] = (payload + "!").into();
+        let error = serde_json::from_value::<ServerToClientMessage>(wire.clone()).unwrap_err();
+        assert!(error.to_string().contains("extensions_too_large"));
+        wire[field].as_object_mut().unwrap().remove("extensions");
+    }
+    let ServerToClientMessage::Choose { mut prompt, .. } = choose.clone() else {
+        panic!("expected choose");
+    };
+    prompt.extensions.insert(
+        "x_over".into(),
+        "x".repeat(magic_table_proto::MAX_EXTENSIONS_BYTES).into(),
+    );
+    assert!(
+        serde_json::to_string(&prompt)
+            .unwrap_err()
+            .to_string()
+            .contains("extensions_too_large")
+    );
 }

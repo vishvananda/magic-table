@@ -529,7 +529,11 @@ pub struct SeatObservation {
     #[serde(default)]
     pub global_effects: Vec<GlobalEffectFact>,
     /// Forward-compatible vendor extension bag (`x_*` keys).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "crate::extensions"
+    )]
     pub extensions: BTreeMap<String, serde_json::Value>,
 }
 

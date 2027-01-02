@@ -278,7 +278,11 @@ pub struct DecisionPrompt {
     /// Closed typed prompt payload.
     pub spec: PromptSpec,
     /// Forward-compatible vendor extension bag.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "crate::extensions"
+    )]
     pub extensions: BTreeMap<String, serde_json::Value>,
 }
 
