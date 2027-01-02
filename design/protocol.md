@@ -755,7 +755,7 @@ Every Host Adapter MUST pass four automated gate suites in CI before tournament 
         "face_name": "Grizzly Bears",
         "face_index": 0,
         "layout": "normal",
-        "oracle_id": "8e2386c8-6c1d-4d6e-9988-20a9a1b6422b"
+        "oracle_id": "14c8f55d-d177-4c25-a931-ebeb9e6062a0"
       },
       "face_down": false,
       "cast_method": "normal",
@@ -887,7 +887,7 @@ Every Host Adapter MUST pass four automated gate suites in CI before tournament 
           "face_name": "Grizzly Bears",
           "face_index": 0,
           "layout": "normal",
-          "oracle_id": "8e2386c8-6c1d-4d6e-9988-20a9a1b6422b"
+          "oracle_id": "14c8f55d-d177-4c25-a931-ebeb9e6062a0"
         },
         "cast_method": "normal",
         "modes_chosen": [],

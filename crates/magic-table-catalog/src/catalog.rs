@@ -585,7 +585,7 @@ fn builtin_entries() -> Vec<CardEntry> {
             None,
         ),
         single_face(
-            "8e2386c8-6c1d-4d6e-9988-20a9a1b6422b",
+            "14c8f55d-d177-4c25-a931-ebeb9e6062a0",
             "Grizzly Bears",
             Some("{1}{G}"),
             2,
@@ -1051,6 +1051,14 @@ mod tests {
         assert_eq!(bolt.face_index, 0);
         assert_eq!(bolt.layout, CardLayout::Normal);
         assert!(bolt.oracle_id.is_some());
+
+        let bears = catalog
+            .resolve_card_ref("Grizzly Bears")
+            .expect("resolve bears");
+        assert_eq!(
+            bears.oracle_id.as_deref(),
+            Some("14c8f55d-d177-4c25-a931-ebeb9e6062a0")
+        );
 
         let stomp = catalog.resolve_card_ref("Stomp").expect("resolve stomp");
         assert_eq!(stomp.full_name, "Bonecrusher Giant // Stomp");
