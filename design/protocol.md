@@ -1012,3 +1012,14 @@ The 16 KiB limit applies to the compact UTF-8 JSON encoding of each map,
 including its keys, delimiters and escaping. Omit empty maps. The protocol
 codec checks both directions and rejects excess data with
 `extensions_too_large`. Existing whole-frame limits still apply.
+
+### Combat damage suggestions
+
+`assign_combat_damage.sources[].suggested_amounts` is optional. When present,
+the host supplies one legal amount per receiver, in order, including zeroes.
+The bounds and total still describe the choices. The suggestion makes an
+engine-checked allocation available to a bot policy or a player's editable
+form, even when a lethal threshold alone cannot describe the default.
+Ignore an incomplete, out-of-range or incorrectly totalled suggestion.
+The answer remains `combat_damage` with explicit receiver references. Hosts
+validate the submitted allocation under the current rules.

@@ -4822,6 +4822,7 @@ impl MockGame {
                             deathtouch: false,
                             trample: false,
                             can_assign_unblocked: false,
+                            suggested_amounts: Vec::new(),
                             receivers,
                         })
                     })

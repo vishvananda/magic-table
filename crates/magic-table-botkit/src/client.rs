@@ -488,6 +488,9 @@ pub fn first_legal_answer(
             let splits = sources
                 .iter()
                 .map(|src| {
+                    if let Some(split) = src.suggested_split() {
+                        return split;
+                    }
                     let mut left = src.total_damage;
                     let mut assignments = Vec::with_capacity(src.receivers.len());
                     for (idx, recv) in src.receivers.iter().enumerate() {

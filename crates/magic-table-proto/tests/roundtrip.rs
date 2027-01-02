@@ -367,3 +367,41 @@ fn check_extension_boundaries(choose: &ServerToClientMessage) {
             .contains("extensions_too_large")
     );
 }
+
+#[test]
+fn damage_suggestions_are_optional_and_bind_in_receiver_order() {
+    use magic_table_proto::CombatDamageSourceSpec;
+    let value = serde_json::json!({
+        "source": ObjHandle::from_raw(7),
+        "total_damage": 4,
+        "receivers": [
+            {"target": {"kind": "object", "handle": ObjHandle::from_raw(2)}, "min": 0, "max": 4},
+            {"target": {"kind": "player", "seat": 1}, "min": 0, "max": 3}
+        ]
+    });
+    let mut source: CombatDamageSourceSpec = serde_json::from_value(value).unwrap();
+    assert!(source.suggested_split().is_none());
+    assert!(
+        serde_json::to_value(&source)
+            .unwrap()
+            .get("suggested_amounts")
+            .is_none()
+    );
+    for amounts in [vec![4], vec![2, 1], vec![0, 4], vec![1, 3, 0]] {
+        source.suggested_amounts = amounts;
+        assert!(source.suggested_split().is_none());
+    }
+    source.suggested_amounts = vec![4, 0];
+    let split = source.suggested_split().unwrap();
+    assert_eq!(split.source, source.source);
+    assert_eq!(
+        split.assignments,
+        [
+            (source.receivers[0].target, 4),
+            (source.receivers[1].target, 0)
+        ]
+    );
+    source.receivers[0].max = u32::MAX;
+    source.suggested_amounts = vec![u32::MAX, 1];
+    assert!(source.suggested_split().is_none());
+}

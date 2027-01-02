@@ -709,6 +709,35 @@ pub struct CombatDamageSourceSpec {
     pub can_assign_unblocked: bool,
     /// Legal receivers in order.
     pub receivers: Vec<CombatDamageReceiverSpec>,
+    /// Optional legal default in receiver order, including explicit zeros.
+    /// A client may change any amount before submitting the complete split.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_amounts: Vec<u32>,
+}
+
+impl CombatDamageSourceSpec {
+    /// Bind a complete in-range suggestion to its receivers. The host remains
+    /// responsible for the legality of interactions between assignments.
+    #[must_use]
+    pub fn suggested_split(&self) -> Option<SourceDamageSplit> {
+        if self.suggested_amounts.is_empty() || self.suggested_amounts.len() != self.receivers.len()
+        {
+            return None;
+        }
+        let mut total = 0u32;
+        let mut assignments = Vec::with_capacity(self.receivers.len());
+        for (receiver, &amount) in self.receivers.iter().zip(&self.suggested_amounts) {
+            if !(receiver.min..=receiver.max).contains(&amount) {
+                return None;
+            }
+            total = total.checked_add(amount)?;
+            assignments.push((receiver.target, amount));
+        }
+        (total == self.total_damage).then_some(SourceDamageSplit {
+            source: self.source,
+            assignments,
+        })
+    }
 }
 
 /// One source's chosen combat damage split in [`AnswerSpec::CombatDamage`].
