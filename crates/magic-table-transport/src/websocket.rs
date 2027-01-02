@@ -11,9 +11,14 @@ use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::error::{CapacityError, Error as WsError};
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, header::ORIGIN};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig as TungsteniteConfig;
-use tokio_tungstenite::{WebSocketStream, accept_async_with_config, client_async_with_config};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, accept_async_with_config, connect_async_with_config,
+};
 
 use crate::error::TransportError;
 use crate::limits::{DEFAULT_WS_PING_INTERVAL, FrameLimits, configure_tcp_nodelay};
@@ -64,25 +69,24 @@ pub struct WebSocketTransport<S> {
     config: WebSocketConfig,
 }
 
-impl WebSocketTransport<TcpStream> {
-    /// Connects to a `ws://host:port/path` endpoint with `TCP_NODELAY = true`
-    /// and strict frame-size caps.
+impl WebSocketTransport<MaybeTlsStream<TcpStream>> {
+    /// Connect to a ws or wss endpoint using the system trust store for TLS.
+    /// Send the endpoint origin on the upgrade and authenticate the seat only
+    /// after the handshake. Keep `TCP_NODELAY` and both directional frame caps.
     ///
     /// # Errors
-    /// Returns [`TransportError::InvalidFrame`] if the URL is unsupported or
-    /// malformed, [`TransportError::Io`] on TCP connection failure, or
-    /// [`TransportError::WebSocket`] on handshake error.
+    /// Returns a transport error for an invalid URL or a failed handshake.
     pub async fn connect(url: &str, config: WebSocketConfig) -> Result<Self, TransportError> {
-        let addr = parse_ws_host_port(url)?;
-        let tcp = TcpStream::connect(&addr).await?;
-        configure_tcp_nodelay(&tcp)?;
-        let ws_cfg = config.to_tungstenite_config();
-        let (stream, _response) = client_async_with_config(url, tcp, Some(ws_cfg))
-            .await
-            .map_err(|err| map_ws_error(err, config.limits.max_read_bytes))?;
+        let request = client_request(url)?;
+        let (stream, _) =
+            connect_async_with_config(request, Some(config.to_tungstenite_config()), true)
+                .await
+                .map_err(|err| map_ws_error(err, config.limits.max_read_bytes))?;
         Ok(Self { stream, config })
     }
+}
 
+impl WebSocketTransport<TcpStream> {
     /// Accepts an incoming WebSocket connection on `stream` after enabling
     /// `TCP_NODELAY = true` and enforcing frame limits.
     ///
@@ -195,23 +199,29 @@ where
     }
 }
 
-fn parse_ws_host_port(url: &str) -> Result<String, TransportError> {
-    let rest = url.strip_prefix("ws://").ok_or_else(|| {
-        TransportError::InvalidFrame(format!(
-            "WebSocketTransport::connect expects a ws:// URL, got '{url}'"
-        ))
-    })?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() {
-        return Err(TransportError::InvalidFrame(format!(
-            "missing host in WebSocket URL '{url}'"
-        )));
+fn client_request(url: &str) -> Result<Request, TransportError> {
+    let invalid = || TransportError::InvalidFrame("invalid table WebSocket URL".into());
+    let mut request = url.into_client_request().map_err(|_| invalid())?;
+    let uri = request.uri();
+    let (scheme, default_port) = match uri.scheme_str() {
+        Some("ws") => ("http", 80),
+        Some("wss") => ("https", 443),
+        Some(_) | None => return Err(invalid()),
+    };
+    let authority = uri.authority().ok_or_else(invalid)?;
+    if authority.as_str().contains('@') || authority.host().is_empty() {
+        return Err(invalid());
     }
-    if authority.contains(':') {
-        Ok(authority.to_owned())
-    } else {
-        Ok(format!("{authority}:80"))
-    }
+    let host = authority.host().to_ascii_lowercase();
+    let origin = match authority.port_u16() {
+        Some(port) if port != default_port => format!("{scheme}://{host}:{port}"),
+        Some(_) | None => format!("{scheme}://{host}"),
+    };
+    request.headers_mut().insert(
+        ORIGIN,
+        HeaderValue::from_str(&origin).map_err(|_| invalid())?,
+    );
+    Ok(request)
 }
 
 fn map_ws_error(err: WsError, max_read_bytes: usize) -> TransportError {
@@ -242,6 +252,20 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn table_origins_include_only_the_normalized_scheme_host_and_port() {
+        for (url, origin) in [
+            ("ws://localhost:8888/table", "http://localhost:8888"),
+            ("ws://localhost:80/", "http://localhost"),
+            ("wss://EXAMPLE.test:443/a?b", "https://example.test"),
+            ("wss://[::1]:8443/ws", "https://[::1]:8443"),
+        ] {
+            assert_eq!(client_request(url).unwrap().headers()[ORIGIN], origin);
+        }
+        assert!(client_request("https://example.test/").is_err());
+        assert!(client_request("ws://user@example.test/").is_err());
+    }
 
     #[tokio::test]
     async fn websocket_transport_roundtrips_handles_ping_and_rejects_oversized_and_binary() {
@@ -329,7 +353,7 @@ mod tests {
         });
 
         let tcp = TcpStream::connect(addr).await.expect("tcp connect");
-        let (mut raw_ws, _) = client_async_with_config(&url, tcp, None)
+        let (mut raw_ws, _) = tokio_tungstenite::client_async_with_config(&url, tcp, None)
             .await
             .expect("ws connect");
         raw_ws
