@@ -983,3 +983,17 @@ Host pauses in uncommitted CR 601.2c (`in_flight: "if_009"`, `can_cancel: true`,
 }
 ```
 Bot streams `"t_1"` from its `CastPlanCache` (or sends `{"answer_kind":"cancel","data":{"interaction_id":"int_0022_s0"}}` if it wanted to abort); under `ManaMode::EngineAutopay`, the Host taps the two Mountains, commits *Stomp* onto the stack, and flushes `RedactedEvent::SpellCastCommitted` + `ZoneMove(Hand -> Stack)` to both seats!
+
+### Live player boards
+
+A WebSocket player may request `full_on_change` as the preferred observation
+mode. Check `table_joined.observation_mode` before relying on it. The server
+retains the selection across resume. Existing clients continue receiving
+`full_every_decision` by default. Spectators use the public stream.
+
+In live mode the server sends a full seat observation with every new prompt,
+visible change and accepted answer. It omits silent seats during private
+announcements. An eventless update can share the previous cursor even when the
+board changes. After replay an idle player receives a current snapshot. The
+final observation carries the last events, followed by `game_over` with an
+empty batch at the same cursor. Process the events exactly once.

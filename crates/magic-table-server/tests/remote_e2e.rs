@@ -831,3 +831,72 @@ async fn remote_four_player_commander_table_completes_over_websocket() {
 
     server.shutdown().await;
 }
+
+struct LivePlayer {
+    policy: FirstLegalBot,
+    last_update: Option<StreamCursor>,
+    updates: usize,
+}
+
+impl BotHandler for LivePlayer {
+    fn capabilities(&self) -> BotCapabilities {
+        self.policy.capabilities()
+    }
+    fn choose(&mut self, ctx: &ChooseContext<'_>) -> DecisionAnswer {
+        self.policy.choose(ctx)
+    }
+
+    fn on_observe_update(
+        &mut self,
+        cursor: &StreamCursor,
+        _: &[RedactedEvent],
+        observation: Option<&SeatObservation>,
+    ) {
+        let view = observation.expect("live seat always receives the current board");
+        assert_eq!(view.viewer, Some(SeatId(0)));
+        assert!(view.players[1].hand.is_none());
+        self.updates += 1;
+        self.last_update = Some(cursor.clone());
+    }
+
+    fn on_game_over(&mut self, over: &magic_table_botkit::GameOverInfo) {
+        assert!(self.updates > 1);
+        assert!(over.events.is_empty());
+        let last = self.last_update.as_ref().expect("terminal snapshot");
+        assert_eq!(over.cursor.digest, last.digest);
+        assert_eq!(over.cursor.prev_seq, last.seq);
+        assert_eq!(over.cursor.seq, last.seq);
+    }
+}
+
+#[tokio::test]
+async fn live_and_default_seats_share_one_game_with_no_duplicate_terminal_events() {
+    let server = TableServer::start(ServerConfig::localhost_mock())
+        .await
+        .expect("start server");
+    let body = serde_json::to_string(&test_create_req(10, 15_000)).expect("serialize");
+    let (_, body) = http_json(server.local_addr(), "POST", "/v1/tables", Some(&body)).await;
+    let game: CreateTableResponse = serde_json::from_str(&body).expect("table");
+    let url = server.ws_url(&game.table_id);
+    let config = |i: usize, mode| RemoteJoinConfig {
+        table_id: game.table_id.clone(),
+        seat_token: game.seats[i].seat_token.clone(),
+        role: SeatRole::Player,
+        preferred_observation_mode: mode,
+    };
+    let mut player = BotClient::new(LivePlayer {
+        policy: FirstLegalBot::new("live"),
+        last_update: None,
+        updates: 0,
+    });
+    let mut bot = BotClient::new(FirstLegalBot::new("default"));
+    let (a, b) = tokio::join!(
+        player.connect_and_run(&url, config(0, ObservationMode::FullOnChange)),
+        bot.connect_and_run(&url, config(1, ObservationMode::FullEveryDecision))
+    );
+    let a = a.expect("live").expect("game over");
+    let b = b.expect("default").expect("game over");
+    assert_eq!(a.winners, b.winners);
+    assert_eq!(a.classification, b.classification);
+    server.shutdown().await;
+}

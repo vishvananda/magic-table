@@ -45,6 +45,9 @@ pub enum ObservationMode {
     /// Deliver incremental `events` every `choose`, with full `SeatObservation` on
     /// turn boundaries, reconnects, or explicit `request_resync`.
     DeltaWithPeriodicFull,
+    /// Player snapshots on each prompt, other visible changes, and before game over.
+    /// Private steps for other viewers remain silent. Resumes retain this choice.
+    FullOnChange,
 }
 
 /// Guest bot architectural tier (`design/protocol.md` §3.4).

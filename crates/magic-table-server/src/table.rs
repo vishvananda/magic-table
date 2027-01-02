@@ -4,7 +4,7 @@
 //! separation, constant-time seat authentication, reconnect grace timers,
 //! chess clocks, and bounded spectator isolation (`design/spec.md` §4).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -202,6 +202,8 @@ struct TableActor {
     current_turn: u32,
     joined_once: BTreeMap<SeatId, bool>,
     players: BTreeMap<SeatId, PlayerConnection>,
+    // Key by seat so the negotiated mode survives a transport disconnect.
+    live_views: BTreeSet<SeatId>,
     spectators: Vec<SpectatorConnection>,
     catchup: BTreeMap<SeatId, SeatCatchupBuffer>,
     public_catchup: SeatCatchupBuffer,
@@ -252,6 +254,7 @@ impl TableActor {
             current_turn: 0,
             joined_once,
             players: BTreeMap::new(),
+            live_views: BTreeSet::new(),
             spectators: Vec::new(),
             catchup,
             public_catchup,
@@ -289,6 +292,14 @@ impl TableActor {
                 let _ = h.request(RunnerToHostMessage::CloseGame { game_id });
             })
             .await;
+        }
+    }
+
+    fn observation_mode(&self, seat: SeatId) -> ObservationMode {
+        if self.live_views.contains(&seat) {
+            ObservationMode::FullOnChange
+        } else {
+            ObservationMode::FullEveryDecision
         }
     }
 
@@ -346,7 +357,7 @@ impl TableActor {
             TableCommand::JoinPlayer {
                 seat_token,
                 bot_capabilities,
-                preferred_observation_mode: _,
+                preferred_observation_mode,
                 outbound,
                 reply,
             } => {
@@ -385,6 +396,14 @@ impl TableActor {
                     return;
                 }
 
+                match preferred_observation_mode {
+                    ObservationMode::FullOnChange => {
+                        self.live_views.insert(seat);
+                    }
+                    ObservationMode::FullEveryDecision | ObservationMode::DeltaWithPeriodicFull => {
+                        self.live_views.remove(&seat);
+                    }
+                }
                 let conn_id = self.alloc_conn_id();
                 let _ = outbound.try_send(ServerToClientMessage::TableJoined {
                     table_id: self.table_id.clone(),
@@ -392,7 +411,7 @@ impl TableActor {
                     role: SeatRole::Player,
                     status: self.status,
                     mana_mode: self.mana_mode,
-                    observation_mode: ObservationMode::FullEveryDecision,
+                    observation_mode: self.observation_mode(seat),
                 });
 
                 self.players
@@ -462,7 +481,7 @@ impl TableActor {
                                 role: SeatRole::Player,
                                 status: self.status,
                                 mana_mode: self.mana_mode,
-                                observation_mode: ObservationMode::FullEveryDecision,
+                                observation_mode: self.observation_mode(seat),
                             })
                             .await;
 
@@ -477,7 +496,23 @@ impl TableActor {
                                 .await;
                         }
 
-                        if let (Some(prompt), Some(cursor)) = (active_prompt, current_cursor) {
+                        // Event replay alone cannot reconstruct an idle player's board.
+                        if self.live_views.contains(&seat)
+                            && active_prompt.is_none()
+                            && let Some(cursor) = current_cursor.as_ref()
+                        {
+                            let mut anchor = cursor.clone();
+                            anchor.prev_seq = anchor.seq;
+                            let _ = outbound
+                                .send(ServerToClientMessage::ObserveUpdate {
+                                    game_id: self.table_id.clone(),
+                                    cursor: anchor,
+                                    events: Vec::new(),
+                                    observation: latest_observation.map(Box::new),
+                                })
+                                .await;
+                        } else if let (Some(prompt), Some(cursor)) = (active_prompt, current_cursor)
+                        {
                             // Re-deliver unchanged active prompt with 0 events so BeliefTracker
                             // keeps cursor continuity cleanly.
                             let redeliver_cursor = magic_table_proto::StreamCursor {
@@ -524,7 +559,7 @@ impl TableActor {
                                 role: SeatRole::Player,
                                 status: self.status,
                                 mana_mode: self.mana_mode,
-                                observation_mode: ObservationMode::FullEveryDecision,
+                                observation_mode: self.observation_mode(seat),
                             })
                             .await;
 
@@ -762,7 +797,7 @@ impl TableActor {
             other_decks: BTreeMap::new(),
         });
 
-        self.apply_host_reply(reply, true).await;
+        self.apply_host_reply(reply, true, None).await;
     }
 
     async fn handle_player_answer(&mut self, seat: SeatId, answer: DecisionAnswer) {
@@ -795,7 +830,7 @@ impl TableActor {
                     self.force_forfeit_seat(seat, "timeout").await;
                     return;
                 }
-                self.apply_host_reply(reply, false).await;
+                self.apply_host_reply(reply, false, Some(seat)).await;
             }
             HostToRunnerMessage::StepRejected {
                 decision_seq,
@@ -843,7 +878,12 @@ impl TableActor {
         }
     }
 
-    async fn apply_host_reply(&mut self, msg: HostToRunnerMessage, is_initial: bool) {
+    async fn apply_host_reply(
+        &mut self,
+        msg: HostToRunnerMessage,
+        is_initial: bool,
+        answered: Option<SeatId>,
+    ) {
         let HostToRunnerMessage::StepResult {
             seat_views,
             public_view,
@@ -862,12 +902,21 @@ impl TableActor {
             self.current_turn = first_bundle.observation.turn;
         }
 
+        let mut changed = BTreeSet::new();
         // Update bounded catchup ring buffers with ONLY already-redacted data.
         for (&seat, bundle) in &seat_views {
             if silent_seats.contains(&seat) {
                 continue;
             }
             if let Some(buf) = self.catchup.get_mut(&seat) {
+                // Compare only redacted observations, before replacing the last one.
+                // An accepted answer also releases a waiting UI on an eventless pass.
+                if self.live_views.contains(&seat)
+                    && (answered == Some(seat)
+                        || buf.latest_observation() != Some(&bundle.observation))
+                {
+                    changed.insert(seat);
+                }
                 buf.record_step(
                     bundle.cursor.clone(),
                     bundle.events.clone(),
@@ -904,12 +953,22 @@ impl TableActor {
                 if let Some(buf) = self.catchup.get_mut(&seat) {
                     buf.set_active_prompt(None);
                 }
+                // Deliver the terminal view without changing the GameOver wire shape
+                // or applying the final events twice. Other clients retain their frames.
+                let mut cursor = bundle.cursor.clone();
+                let events = if self.live_views.contains(&seat) && !silent_seats.contains(&seat) {
+                    self.send_update(seat, bundle, true);
+                    cursor.prev_seq = cursor.seq;
+                    Vec::new()
+                } else {
+                    bundle.events.clone()
+                };
                 self.send_to_player(
                     seat,
                     ServerToClientMessage::GameOver {
                         game_id: self.table_id.clone(),
-                        cursor: bundle.cursor.clone(),
-                        events: bundle.events.clone(),
+                        cursor,
+                        events,
                         winners: winners.clone(),
                         classification: classification.clone(),
                     },
@@ -940,24 +999,11 @@ impl TableActor {
             let active_prompt = prompts.iter().find(|prompt| prompt.controller_seat == seat);
 
             if let Some(prompt) = active_prompt {
-                let already_sent = self
+                if self
                     .outstanding
                     .get(&seat)
-                    .is_some_and(|entry| entry.prompt.interaction_id == prompt.interaction_id);
-                if already_sent {
-                    if is_initial || !bundle.events.is_empty() {
-                        self.send_to_player(
-                            seat,
-                            ServerToClientMessage::ObserveUpdate {
-                                game_id: self.table_id.clone(),
-                                cursor: bundle.cursor.clone(),
-                                events: bundle.events.clone(),
-                                observation: is_initial
-                                    .then(|| Box::new(bundle.observation.clone())),
-                            },
-                        );
-                    }
-                } else {
+                    .is_none_or(|entry| entry.prompt.interaction_id != prompt.interaction_id)
+                {
                     if let Some(buf) = self.catchup.get_mut(&seat) {
                         buf.set_active_prompt(Some(prompt.clone()));
                     }
@@ -980,22 +1026,13 @@ impl TableActor {
                             prompt: Box::new(prompt.clone()),
                         },
                     );
+                    continue;
                 }
-            } else {
-                if let Some(buf) = self.catchup.get_mut(&seat) {
-                    buf.set_active_prompt(None);
-                }
-                if is_initial || !bundle.events.is_empty() {
-                    self.send_to_player(
-                        seat,
-                        ServerToClientMessage::ObserveUpdate {
-                            game_id: self.table_id.clone(),
-                            cursor: bundle.cursor.clone(),
-                            events: bundle.events.clone(),
-                            observation: is_initial.then(|| Box::new(bundle.observation.clone())),
-                        },
-                    );
-                }
+            } else if let Some(buf) = self.catchup.get_mut(&seat) {
+                buf.set_active_prompt(None);
+            }
+            if is_initial || !bundle.events.is_empty() || changed.contains(&seat) {
+                self.send_update(seat, bundle, is_initial || self.live_views.contains(&seat));
             }
         }
 
@@ -1006,6 +1043,18 @@ impl TableActor {
         {
             self.fanout_public_bundle(&pub_bundle, is_initial);
         }
+    }
+
+    fn send_update(&mut self, seat: SeatId, bundle: &ViewerProjectionBundle, include_obs: bool) {
+        self.send_to_player(
+            seat,
+            ServerToClientMessage::ObserveUpdate {
+                game_id: self.table_id.clone(),
+                cursor: bundle.cursor.clone(),
+                events: bundle.events.clone(),
+                observation: include_obs.then(|| Box::new(bundle.observation.clone())),
+            },
+        );
     }
 
     fn fanout_public_bundle(&mut self, bundle: &ViewerProjectionBundle, include_obs: bool) {
@@ -1019,8 +1068,16 @@ impl TableActor {
     }
 
     fn send_to_player(&mut self, seat: SeatId, msg: ServerToClientMessage) {
-        if let Some(conn) = self.players.get(&seat) {
-            let _ = conn.outbound.try_send(msg);
+        if let Some(conn) = self.players.get(&seat)
+            && conn.outbound.try_send(msg).is_err()
+        {
+            // Closing the writer forces cursor recovery instead of losing a prompt.
+            self.players.remove(&seat);
+            if self.status == TableStatus::InProgress {
+                self.disconnect_deadlines.entry(seat).or_insert_with(|| {
+                    Instant::now() + Duration::from_millis(self.time_control.reconnect_grace_ms)
+                });
+            }
         }
     }
 
@@ -1076,7 +1133,7 @@ impl TableActor {
             })
             .await
         {
-            self.apply_host_reply(reply, false).await;
+            self.apply_host_reply(reply, false, None).await;
         }
     }
 
